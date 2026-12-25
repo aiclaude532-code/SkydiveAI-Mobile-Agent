@@ -1,6 +1,5 @@
 package com.skydive.agent
 
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,8 +34,8 @@ class AgentController(
                 return@launch
             }
 
-            var previousInteractionId: String? = null
-            onLog("Starting goal: \"$goal\" using $model")
+            val history = mutableListOf<String>()
+            onLog("Starting Screen Control: \"$goal\" ($model)")
 
             try {
                 for (step in 1..maxSteps) {
@@ -52,13 +51,13 @@ class AgentController(
                         currentPackage = snapshot.packageName,
                         screenElementsSummary = snapshot.elementsSummary,
                         stepNumber = step,
-                        previousInteractionId = previousInteractionId
+                        historySummary = history.takeLast(5).joinToString("\n")
                     )
-                    previousInteractionId = response.interactionId
                     val act = response.agentAction
 
                     onLog("Brain: ${act.thought}")
                     onLog("Action: ${act.action} (sensitive=${act.isSensitive})")
+                    history.add("Step $step: ${act.action} (${act.thought.take(60)})")
 
                     if (act.action == "done") {
                         onFinished(act.text ?: "Task completed.")

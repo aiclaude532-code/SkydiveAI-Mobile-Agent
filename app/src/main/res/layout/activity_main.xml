@@ -14,7 +14,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Skydive AI Mobile Agent"
+            android:text="Skydive AI Mobile Agent v2.0"
             android:textSize="22sp"
             android:textStyle="bold" />
 
@@ -22,7 +22,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="12dp"
-            android:text="Autonomous Android control powered by Gemini"
+            android:text="Background Web/Site/YouTube tasks + Phone Control"
             android:textSize="13sp"
             android:alpha="0.75" />
 
@@ -43,7 +43,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Brain Configuration (Gemini API Key)"
+                    android:text="Brain Configuration (API Keys)"
                     android:textSize="16sp"
                     android:textStyle="bold" />
 
@@ -51,11 +51,26 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:hint="Paste Gemini API Key (AIza...)"
+                    android:hint="Gemini API Key (AIza...)"
                     app:endIconMode="password_toggle">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etApiKey"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="textPassword"
+                        android:singleLine="true" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:hint="Optional: GitHub Token (for free website publishing)"
+                    app:endIconMode="password_toggle">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/etGithubToken"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:inputType="textPassword"
@@ -86,7 +101,7 @@
                         android:id="@+id/btnSaveKey"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Save Brain Key" />
+                        android:text="Save Brain Keys" />
 
                     <TextView
                         android:id="@+id/tvKeyStatus"
@@ -100,7 +115,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- ACCESSIBILITY & SAFETY SECTION -->
+        <!-- MODE, ACCESSIBILITY & SAFETY SECTION -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -114,10 +129,18 @@
                 android:orientation="vertical"
                 android:padding="14dp">
 
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchBackgroundMode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Silent Background Mode (websites, YouTube lookup, research without touching screen)" />
+
                 <TextView
                     android:id="@+id/tvAccessibilityStatus"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
                     android:text="Accessibility Service: Checking..."
                     android:textStyle="bold" />
 
@@ -126,7 +149,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="Enable Mobile Control (Accessibility)" />
+                    android:text="Enable Screen Control (Accessibility)" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/switchConfirmSensitive"
@@ -134,7 +157,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:checked="true"
-                    android:text="Ask before sensitive actions (payments, messages, delete)" />
+                    android:text="Ask before sensitive screen actions (payments, messages, delete)" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -142,7 +165,7 @@
         <com.google.android.material.textfield.TextInputLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Tell AI what to do on your phone...">
+            android:hint="Tell AI what to build, check, or do...">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etCommand"

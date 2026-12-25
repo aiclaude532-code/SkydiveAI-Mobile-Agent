@@ -25,42 +25,44 @@ data class AgentAction(
 )
 
 data class BrainResponse(
-    val interactionId: String?,
     val agentAction: AgentAction
+)
+
+data class BackgroundTaskResult(
+    val summary: String,
+    val websiteHtml: String? = null,
+    val adminHtml: String? = null,
+    val repoName: String? = null
 )
 
 class GeminiBrain {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private val systemPrompt = """
-        You are Skydive AI, an autonomous Android mobile-control assistant.
-        You receive the user's goal, the current foreground app package, and a numbered list of interactive/visible UI elements on the screen.
-        Each element has: id, text, contentDescription, className, clickable, editable, and center coordinates (cx, cy).
-
-        Choose the SINGLE best next action to accomplish the user's goal.
-        Available actions:
-        - "tap_node": Tap an element by its `nodeId`. Prefer this when `nodeId` is known.
+    private val screenSystemPrompt = """
+        You are Skydive AI, an Android mobile-control assistant.
+        You receive the user's goal, the current foreground app package, previous steps taken, and a numbered list of visible UI elements on the screen.
+        Choose the SINGLE best next action:
+        - "tap_node": Tap an element by its `nodeId`.
         - "tap_xy": Tap exact screen coordinates (`x`, `y`).
-        - "type_text": Type `text` into an editable field (`nodeId` optional; if provided, focuses/sets text on that node).
-        - "swipe": Swipe from (`x`, `y`) to (`endX`, `endY`), e.g. to scroll down/up.
-        - "open_app": Launch an app by `packageName` (or app name if package is unknown).
-        - "back": Press the Android Back button.
-        - "home": Press the Android Home button.
-        - "wait": Wait 1.5 seconds for loading/animation.
-        - "done": The user's goal is completely finished. Put a short summary in `text`.
-
-        Set `isSensitive = true` and explain in `reason` if the action would send a message/email, make a payment/purchase, delete data, or change security settings.
+        - "type_text": Type `text` into an editable field (`nodeId` optional).
+        - "swipe": Swipe from (`x`, `y`) to (`endX`, `endY`).
+        - "open_app": Launch an app by `packageName` or app name.
+        - "back": Press Android Back.
+        - "home": Press Android Home.
+        - "wait": Wait 1.5 seconds.
+        - "done": Goal is complete; put a short summary in `text`.
+        Set `isSensitive = true` if the action sends a message/email, makes a payment, deletes data, or changes security settings.
         Always respond with valid JSON matching the schema.
     """.trimIndent()
 
-    private val responseSchema = JSONObject().apply {
+    private val screenResponseSchema = JSONObject().apply {
         put("type", "object")
         put("properties", JSONObject().apply {
             put("thought", JSONObject().put("type", "string"))
@@ -91,30 +93,103 @@ class GeminiBrain {
         currentPackage: String,
         screenElementsSummary: String,
         stepNumber: Int,
-        previousInteractionId: String?
+        historySummary: String
     ): BrainResponse = withContext(Dispatchers.IO) {
         val userMessage = buildString {
             appendLine("Goal: $userGoal")
             appendLine("Step: $stepNumber")
             appendLine("Current App Package: $currentPackage")
+            if (historySummary.isNotBlank()) {
+                appendLine("Previous Actions:")
+                appendLine(historySummary)
+            }
             appendLine("Screen Elements:")
-            appendLine(screenElementsSummary)
+            appendLine(screenElementsSummary.take(6000))
         }
 
         val payload = JSONObject().apply {
             put("model", model.ifBlank { "gemini-helium" })
-            put("system_instruction", systemPrompt)
+            put("system_instruction", screenSystemPrompt)
             put("input", userMessage)
-            if (!previousInteractionId.isNullOrBlank()) {
-                put("previous_interaction_id", previousInteractionId)
-            }
+            put("store", false)
             put("response_format", JSONObject().apply {
                 put("type", "text")
                 put("mime_type", "application/json")
-                put("schema", responseSchema)
+                put("schema", screenResponseSchema)
             })
         }
 
+        val root = postInteraction(apiKey, payload)
+        val outputText = extractModelOutputText(root)
+            ?: throw IllegalStateException("Empty model output from Gemini API.")
+
+        val cleanJson = stripMarkdownFences(outputText)
+        val actionJson = JSONObject(cleanJson)
+        val parsedAction = AgentAction(
+            thought = actionJson.optString("thought", ""),
+            action = actionJson.optString("action", "wait"),
+            nodeId = actionJson.optNullableInt("nodeId"),
+            x = actionJson.optNullableInt("x"),
+            y = actionJson.optNullableInt("y"),
+            endX = actionJson.optNullableInt("endX"),
+            endY = actionJson.optNullableInt("endY"),
+            text = actionJson.optString("text").takeIf { it.isNotBlank() && it != "null" },
+            packageName = actionJson.optString("packageName").takeIf { it.isNotBlank() && it != "null" },
+            isSensitive = actionJson.optBoolean("isSensitive", false),
+            reason = actionJson.optString("reason").takeIf { it.isNotBlank() && it != "null" }
+        )
+
+        BrainResponse(agentAction = parsedAction)
+    }
+
+    suspend fun runBackgroundTask(
+        apiKey: String,
+        model: String,
+        userGoal: String
+    ): BackgroundTaskResult = withContext(Dispatchers.IO) {
+        val bgSystemPrompt = """
+            You are Skydive AI running in silent background mode on Android.
+            You have Google Search and URL Context tools to look up live information (like YouTube channel stats, subscriber counts, news, prices, etc.).
+            If the user asks to create a website (and/or admin panel), generate complete, self-contained, modern, responsive HTML/CSS/JS code.
+            Return ONLY valid JSON with these fields:
+            {
+              "summary": "Clear answer or status for the user",
+              "repoName": "short-kebab-case-name-if-website",
+              "websiteHtml": "Full <!DOCTYPE html>... code for index.html if creating a website, otherwise null",
+              "adminHtml": "Full <!DOCTYPE html>... code for admin.html (with login/edit controls using localStorage or GitHub API) if requested, otherwise null"
+            }
+        """.trimIndent()
+
+        val payload = JSONObject().apply {
+            put("model", model.ifBlank { "gemini-helium" })
+            put("system_instruction", bgSystemPrompt)
+            put("input", userGoal)
+            put("store", false)
+            put("tools", JSONArray().apply {
+                put(JSONObject().put("type", "google_search"))
+                put(JSONObject().put("type", "url_context"))
+            })
+        }
+
+        val root = postInteraction(apiKey, payload)
+        val outputText = extractModelOutputText(root)
+            ?: throw IllegalStateException("Empty response from Gemini background task.")
+
+        val clean = stripMarkdownFences(outputText)
+        return@withContext try {
+            val obj = JSONObject(clean)
+            BackgroundTaskResult(
+                summary = obj.optString("summary", clean),
+                websiteHtml = obj.optString("websiteHtml").takeIf { it.isNotBlank() && it != "null" },
+                adminHtml = obj.optString("adminHtml").takeIf { it.isNotBlank() && it != "null" },
+                repoName = obj.optString("repoName").takeIf { it.isNotBlank() && it != "null" }
+            )
+        } catch (_: Exception) {
+            BackgroundTaskResult(summary = outputText)
+        }
+    }
+
+    private fun postInteraction(apiKey: String, payload: JSONObject): JSONObject {
         val request = Request.Builder()
             .url("https://generativelanguage.googleapis.com/v1/interactions")
             .addHeader("x-goog-api-key", apiKey.trim())
@@ -125,31 +200,26 @@ class GeminiBrain {
         client.newCall(request).execute().use { response ->
             val bodyString = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IllegalStateException("Gemini API error (${response.code}): $bodyString")
+                throw IllegalStateException("Gemini API (${response.code}): ${bodyString.take(300)}")
             }
-
-            val root = JSONObject(bodyString)
-            val interactionId = root.optString("id").takeIf { it.isNotBlank() }
-            val outputText = extractModelOutputText(root)
-                ?: throw IllegalStateException("Empty model output from Gemini Interactions API.")
-
-            val actionJson = JSONObject(outputText)
-            val parsedAction = AgentAction(
-                thought = actionJson.optString("thought", ""),
-                action = actionJson.optString("action", "wait"),
-                nodeId = if (actionJson.has("nodeId") && !actionJson.isNull("nodeId")) actionJson.getInt("nodeId") else null,
-                x = if (actionJson.has("x") && !actionJson.isNull("x")) actionJson.getInt("x") else null,
-                y = if (actionJson.has("y") && !actionJson.isNull("y")) actionJson.getInt("y") else null,
-                endX = if (actionJson.has("endX") && !actionJson.isNull("endX")) actionJson.getInt("endX") else null,
-                endY = if (actionJson.has("endY") && !actionJson.isNull("endY")) actionJson.getInt("endY") else null,
-                text = actionJson.optString("text").takeIf { it.isNotBlank() },
-                packageName = actionJson.optString("packageName").takeIf { it.isNotBlank() },
-                isSensitive = actionJson.optBoolean("isSensitive", false),
-                reason = actionJson.optString("reason").takeIf { it.isNotBlank() }
-            )
-
-            BrainResponse(interactionId = interactionId, agentAction = parsedAction)
+            return JSONObject(bodyString)
         }
+    }
+
+    private fun stripMarkdownFences(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("```")) {
+            val firstNewline = trimmed.indexOf('\n')
+            val lastFence = trimmed.lastIndexOf("```")
+            if (firstNewline != -1 && lastFence > firstNewline) {
+                return trimmed.substring(firstNewline + 1, lastFence).trim()
+            }
+        }
+        return trimmed
+    }
+
+    private fun JSONObject.optNullableInt(key: String): Int? {
+        return if (has(key) && !isNull(key)) optInt(key) else null
     }
 
     private fun extractModelOutputText(root: JSONObject): String? {

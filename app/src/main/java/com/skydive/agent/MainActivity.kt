@@ -1,8 +1,12 @@
 package com.skydive.agent
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognizerIntent
@@ -20,15 +24,16 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var etApiKey: TextInputEditText
+    private lateinit var etGithubToken: TextInputEditText
     private lateinit var spinnerModel: Spinner
     private lateinit var tvKeyStatus: TextView
     private lateinit var tvAccessibilityStatus: TextView
+    private lateinit var switchBackgroundMode: MaterialSwitch
     private lateinit var switchConfirmSensitive: MaterialSwitch
     private lateinit var etCommand: TextInputEditText
     private lateinit var tvLog: TextView
@@ -45,6 +50,13 @@ class MainActivity : AppCompatActivity() {
 
     private val prefs by lazy {
         getSharedPreferences("skydive_brain_prefs", MODE_PRIVATE)
+    }
+
+    private val bgLogReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val msg = intent?.getStringExtra(BackgroundAgentService.EXTRA_TEXT) ?: return
+            tvLog.append("$msg\n\n")
+        }
     }
 
     private val voiceLauncher = registerForActivityResult(
@@ -67,14 +79,20 @@ class MainActivity : AppCompatActivity() {
         else Toast.makeText(this, "Microphone permission required for voice input.", Toast.LENGTH_SHORT).show()
     }
 
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         etApiKey = findViewById(R.id.etApiKey)
+        etGithubToken = findViewById(R.id.etGithubToken)
         spinnerModel = findViewById(R.id.spinnerModel)
         tvKeyStatus = findViewById(R.id.tvKeyStatus)
         tvAccessibilityStatus = findViewById(R.id.tvAccessibilityStatus)
+        switchBackgroundMode = findViewById(R.id.switchBackgroundMode)
         switchConfirmSensitive = findViewById(R.id.switchConfirmSensitive)
         etCommand = findViewById(R.id.etCommand)
         tvLog = findViewById(R.id.tvLog)
@@ -82,14 +100,25 @@ class MainActivity : AppCompatActivity() {
         spinnerModel.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)
 
         val savedKey = prefs.getString("gemini_api_key", "").orEmpty()
+        val savedGithub = prefs.getString("github_token", "").orEmpty()
         val savedModel = prefs.getString("gemini_model", "gemini-helium").orEmpty()
+        val bgMode = prefs.getBoolean("background_mode", true)
         val confirmSensitive = prefs.getBoolean("confirm_sensitive", true)
 
         etApiKey.setText(savedKey)
+        etGithubToken.setText(savedGithub)
+        switchBackgroundMode.isChecked = bgMode
         switchConfirmSensitive.isChecked = confirmSensitive
         val modelIndex = models.indexOf(savedModel).takeIf { it >= 0 } ?: 0
         spinnerModel.setSelection(modelIndex)
         updateKeyStatus(savedKey)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
 
         controller = AgentController(
             brain = brain,
@@ -111,13 +140,19 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnSaveKey).setOnClickListener {
             val key = etApiKey.text?.toString()?.trim().orEmpty()
+            val gh = etGithubToken.text?.toString()?.trim().orEmpty()
             val model = spinnerModel.selectedItem?.toString() ?: "gemini-helium"
             prefs.edit()
                 .putString("gemini_api_key", key)
+                .putString("github_token", gh)
                 .putString("gemini_model", model)
                 .apply()
             updateKeyStatus(key)
             Toast.makeText(this, "Brain settings saved.", Toast.LENGTH_SHORT).show()
+        }
+
+        switchBackgroundMode.setOnCheckedChangeListener { _, isChecked ->
+            prefs.edit().putBoolean("background_mode", isChecked).apply()
         }
 
         switchConfirmSensitive.setOnCheckedChangeListener { _, isChecked ->
@@ -149,8 +184,21 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnStop).setOnClickListener {
             controller.stop()
+            stopService(Intent(this, BackgroundAgentService::class.java))
             tvLog.append("Stopped by user.\n")
         }
+
+        val filter = IntentFilter(BackgroundAgentService.ACTION_LOG)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(bgLogReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(bgLogReceiver, filter)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        unregisterReceiver(bgLogReceiver)
     }
 
     override fun onResume() {
@@ -175,15 +223,31 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Please paste and save your Gemini API Key first.", Toast.LENGTH_LONG).show()
             return
         }
+        val githubToken = prefs.getString("github_token", "").orEmpty().ifBlank {
+            etGithubToken.text?.toString()?.trim().orEmpty()
+        }
         val model = spinnerModel.selectedItem?.toString() ?: "gemini-helium"
         tvLog.text = ""
-        controller.start(
-            scope = lifecycleScope,
-            apiKey = apiKey,
-            model = model,
-            goal = command,
-            confirmSensitiveActions = switchConfirmSensitive.isChecked
-        )
+
+        if (switchBackgroundMode.isChecked) {
+            tvLog.append("Starting Silent Background Task... You can switch apps and use your phone normally.\n")
+            BackgroundAgentService.startTask(
+                context = this,
+                apiKey = apiKey,
+                model = model,
+                goal = command,
+                githubToken = githubToken
+            )
+            Toast.makeText(this, "Running in background! Check notifications for results.", Toast.LENGTH_LONG).show()
+        } else {
+            controller.start(
+                scope = lifecycleScope,
+                apiKey = apiKey,
+                model = model,
+                goal = command,
+                confirmSensitiveActions = switchConfirmSensitive.isChecked
+            )
+        }
     }
 
     private fun launchVoiceRecognizer() {
