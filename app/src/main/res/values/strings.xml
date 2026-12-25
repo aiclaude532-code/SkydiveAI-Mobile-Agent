@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Skydive AI Agent</string>
+    <string name="accessibility_service_label">Skydive AI Mobile Control</string>
+    <string name="accessibility_service_description">Allows Skydive AI (powered by your Gemini API key) to read screen elements and perform taps, swipes, and text input on your behalf.</string>
+</resources>
